@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -11,12 +12,12 @@ from typing import Any, AsyncIterator
 from fastapi import FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from .canary import CanaryMonitor
 from .crypto_evidence import EvidenceVault, RBACManager
 from .honeypot import HoneypotEnvironment
-from .threat_engine import AIThreatAnalyzer
+from .threat_engine import AIThreatAnalyzer, risk_level_for
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 FRONTEND_DIR = BASE_DIR / "frontend"
@@ -80,6 +81,22 @@ class CreateSessionRequest(BaseModel):
     tester_label: str = Field(default="Authorized-Tester-01", min_length=1, max_length=80)
     source_ip: str = Field(default="198.51.100.42", min_length=2, max_length=64)
 
+    @field_validator("tester_label")
+    @classmethod
+    def _strip_label(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("tester_label must not be blank")
+        return value
+
+    @field_validator("source_ip")
+    @classmethod
+    def _valid_ip(cls, value: str) -> str:
+        try:
+            return str(ipaddress.ip_address(value.strip()))
+        except ValueError as exc:
+            raise ValueError("source_ip must be a valid IPv4 or IPv6 address") from exc
+
 
 class TerminalCommandRequest(BaseModel):
     command: str = Field(min_length=1, max_length=2048)
@@ -93,6 +110,14 @@ class DecoyAdminRequest(BaseModel):
 
 class ScenarioRequest(BaseModel):
     scenario_id: str = Field(min_length=1, max_length=64)
+
+
+def _describe_admin_probe(username: str, query: str) -> str:
+    """Event text for a decoy-portal probe. The password is never recorded; the username is,
+    because injection payloads are often placed there."""
+    if query:
+        return f"{query} [user={username}]" if username else query
+    return f"login user={username} pass=[REDACTED]"
 
 
 def _ensure_active_session(session_id: str) -> None:
@@ -180,6 +205,11 @@ def login(req: LoginRequest) -> dict[str, Any]:
     return auth
 
 
+@app.post("/api/auth/logout")
+def logout(x_auth_token: str | None = Header(default=None)) -> dict[str, Any]:
+    return {"logged_out": rbac_manager.logout(x_auth_token)}
+
+
 # --- Dashboard State ---
 @app.get("/api/dashboard/state")
 def get_dashboard_state() -> dict[str, Any]:
@@ -243,7 +273,7 @@ async def run_decoy_admin(session_id: str, req: DecoyAdminRequest) -> dict[str, 
     except RuntimeError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
-    raw_desc = req.query if req.query else f"login user={req.username} pass=[REDACTED]"
+    raw_desc = _describe_admin_probe(req.username, req.query)
     target_node = "synthetic-db" if req.query else "decoy-admin"
     event = _record_and_analyze_event(
         session_id=session_id,
@@ -289,6 +319,10 @@ async def run_scenario(session_id: str, req: ScenarioRequest) -> dict[str, Any]:
 
     outputs: list[dict[str, Any]] = []
     for step in steps:
+        session = honeypot_env.get_session(session_id)
+        if session.status != "ACTIVE":
+            # The session was closed while the scenario was playing out.
+            break
         if step["kind"] == "terminal":
             res = honeypot_env.execute_terminal_command(session_id, step["value"])
             target_node = "honeyfile-vault" if res["canary_trigger"] else "virtual-server"
@@ -307,7 +341,7 @@ async def run_scenario(session_id: str, req: ScenarioRequest) -> dict[str, Any]:
                 password=step.get("password", ""),
                 query=step.get("query", ""),
             )
-            raw_desc = step.get("query") or f"login user={step.get('username')} pass=[REDACTED]"
+            raw_desc = _describe_admin_probe(step.get("username", ""), step.get("query", ""))
             target_node = "synthetic-db" if step.get("query") else "decoy-admin"
             ev = _record_and_analyze_event(
                 session_id=session_id,
@@ -320,7 +354,12 @@ async def run_scenario(session_id: str, req: ScenarioRequest) -> dict[str, Any]:
         await ws_manager.broadcast({"type": "security_event", "event": ev, "state": _build_state_snapshot()})
         await asyncio.sleep(0.15)
 
-    return {"scenario_id": req.scenario_id, "steps_executed": len(outputs), "results": outputs}
+    return {
+        "scenario_id": req.scenario_id,
+        "steps_executed": len(outputs),
+        "completed": len(outputs) == len(steps),
+        "results": outputs,
+    }
 
 
 # --- Digital Canary Tracking Beacon ---
@@ -385,14 +424,7 @@ def generate_incident_report(session_id: str) -> dict[str, Any]:
     mitre_techniques = sorted({f"{e['mitre_id']} — {e['mitre_name']}" for e in session.events})
     recommendations = list(dict.fromkeys(e["recommendation"] for e in session.events))
 
-    if session.max_risk_score >= 85:
-        overall_risk = "CRITICAL"
-    elif session.max_risk_score >= 65:
-        overall_risk = "HIGH"
-    elif session.max_risk_score >= 40:
-        overall_risk = "MEDIUM"
-    else:
-        overall_risk = "LOW"
+    overall_risk = risk_level_for(session.max_risk_score)
 
     return {
         "report_id": f"RPT-{session.session_id}",
@@ -412,6 +444,7 @@ def generate_incident_report(session_id: str) -> dict[str, Any]:
         "max_risk_score": session.max_risk_score,
         "mitre_attack_techniques": mitre_techniques,
         "accessed_resources": session.accessed_resources,
+        "adaptive_notes": session.adaptive_notes,
         "canary_triggers": triggers,
         "timeline": [
             {
@@ -449,6 +482,8 @@ async def soc_websocket(websocket: WebSocket) -> None:
         while True:
             await websocket.receive_text()
     except WebSocketDisconnect:
+        pass
+    finally:
         ws_manager.disconnect(websocket)
 
 

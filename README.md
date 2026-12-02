@@ -46,3 +46,5 @@ Passwords are stored as salted PBKDF2 verifiers. The evidence vault uses AES-256
 ```powershell
 python -m pytest -v
 ```
+
+The suite covers the threat engine, the virtual shell and canary hooks, the evidence vault and RBAC, every API endpoint, and the WebSocket stream. The browser end-to-end tests in `tests/test_e2e_browser.py` start a real server and drive the dashboard through Playwright. They run only when Playwright is installed (`python -m pip install playwright`) and use the installed Microsoft Edge or Chrome. Without Playwright they are skipped.

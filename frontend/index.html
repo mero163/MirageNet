@@ -5,263 +5,384 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>MirageNet — Adaptive Cyber Deception &amp; Threat Intelligence</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=Unbounded:wght@400;600;800&display=swap"
+    rel="stylesheet" />
+  <link rel="icon"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Cpath d='M6 30 Q15 22 24 30 T42 30 M6 20 Q15 12 24 20 T42 20' fill='none' stroke='%239A8CFF' stroke-width='4' stroke-linecap='round'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 
-<body>
-  <header class="topbar">
+<body class="booting">
+  <!-- Ambient background: drifting dunes + haze -->
+  <div class="backdrop" aria-hidden="true">
+    <div class="haze haze-a"></div>
+    <div class="haze haze-b"></div>
+    <svg class="dunes" viewBox="0 0 1440 320" preserveAspectRatio="none">
+      <path class="dune dune-1" d="M0,220 C240,170 420,260 720,210 C1000,165 1200,250 1440,200 L1440,320 L0,320 Z" />
+      <path class="dune dune-2" d="M0,260 C300,215 520,300 820,250 C1080,210 1260,285 1440,245 L1440,320 L0,320 Z" />
+      <path class="dune dune-3" d="M0,295 C260,265 560,320 880,285 C1120,262 1300,310 1440,290 L1440,320 L0,320 Z" />
+    </svg>
+  </div>
+
+  <header class="topbar reveal" style="--i:0">
     <div class="brand">
-      <div class="brand-logo">MN</div>
+      <svg class="brand-mark" viewBox="0 0 48 48" aria-hidden="true">
+        <defs>
+          <linearGradient id="markGrad" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0" stop-color="#9A8CFF" />
+            <stop offset="1" stop-color="#3FD8C2" />
+          </linearGradient>
+        </defs>
+        <path class="mark-wave w1" d="M6 30 Q15 22 24 30 T42 30" />
+        <path class="mark-wave w2" d="M6 22 Q15 14 24 22 T42 22" />
+        <path class="mark-wave w3" d="M6 14 Q15 6 24 14 T42 14" />
+      </svg>
       <div>
-        <h1>MirageNet <span class="badge-live">LIVE SOC</span></h1>
-        <p class="subtitle">Adaptive Cyber Deception &amp; Threat Intelligence — <em>Don’t just detect threats.
-            Understand them.</em></p>
+        <h1 class="brand-name">MirageNet</h1>
+        <p class="brand-tag">Don’t just detect attackers. Watch them walk into the mirage.</p>
       </div>
     </div>
-    <div class="topbar-actions">
-      <div class="session-picker">
-        <label for="sessionSelect">Active Session:</label>
+
+    <div class="session-bar">
+      <label class="field-label" for="sessionSelect">Session</label>
+      <div class="select-wrap">
         <select id="sessionSelect"></select>
-        <button id="newSessionBtn" class="btn btn-secondary">+ New Session</button>
-        <button id="closeSessionBtn" class="btn btn-danger">Close Session</button>
       </div>
-      <button id="verifyEvidenceBtn" class="btn btn-emerald">Verify Evidence Chain</button>
-      <button id="generateReportBtn" class="btn btn-primary">Incident Report</button>
-      <button id="rbacLoginBtn" class="btn btn-ghost">SOC Auth: <span id="authRoleBadge">Demo Analyst</span></button>
+      <button id="newSessionBtn" class="btn btn-quiet" type="button">New session</button>
+      <button id="closeSessionBtn" class="btn btn-quiet btn-danger-text" type="button">Close session</button>
+    </div>
+
+    <div class="top-right">
+      <span id="wsStatus" class="live-chip" data-state="connecting"><span class="live-dot"></span><span
+          class="live-text">Connecting</span></span>
+      <button id="rbacLoginBtn" class="auth-chip" type="button">
+        <span class="avatar" id="authAvatar">DA</span>
+        <span class="auth-text"><span id="authRoleBadge">Demo analyst</span><span class="auth-sub"
+            id="authSub">Sign in to decrypt</span></span>
+      </button>
     </div>
   </header>
 
-  <!-- KPI Strip -->
-  <section class="kpi-strip">
-    <div class="kpi-card">
-      <span class="kpi-label">Active Sessions</span>
-      <strong id="kpiSessions" class="kpi-value">1</strong>
-    </div>
-    <div class="kpi-card">
-      <span class="kpi-label">Recorded Events</span>
-      <strong id="kpiEvents" class="kpi-value">0</strong>
-    </div>
-    <div class="kpi-card">
-      <span class="kpi-label">Canary Triggers</span>
-      <strong id="kpiCanaries" class="kpi-value text-amber">0</strong>
-    </div>
-    <div class="kpi-card">
-      <span class="kpi-label">Peak Risk Score</span>
-      <strong id="kpiRisk" class="kpi-value text-red">0 / 100</strong>
-    </div>
-    <div class="kpi-card">
-      <span class="kpi-label">Evidence Integrity (SHA-256 + Ed25519)</span>
-      <strong id="kpiIntegrity" class="kpi-value text-emerald">VERIFIED</strong>
-    </div>
-  </section>
-
-  <!-- Main Grid -->
-  <main class="dashboard-grid">
-    <!-- Left Column: Interactive Topology + Sandbox -->
-    <section class="panel-stack">
-      <!-- 1. Interactive Deception Topology Map -->
-      <div class="card">
-        <div class="card-header">
-          <h2>Deception Network Topology (Live)</h2>
-          <span id="wsStatus" class="pill pill-ok">WebSocket Connected</span>
+  <main class="layout">
+    <!-- Mirage map: the signature element -->
+    <section class="map-card reveal" style="--i:1" aria-labelledby="mapTitle">
+      <div class="map-head">
+        <div>
+          <h2 id="mapTitle">Deception map</h2>
+          <p class="sub">Every probe lands on a decoy. Nothing here touches a real host.</p>
         </div>
-        <div class="topology-wrap">
-          <svg id="topologySvg" viewBox="0 0 720 260" class="topology-svg">
-            <!-- Links -->
-            <line id="link-gw" x1="110" y1="130" x2="280" y2="130" class="topo-link" />
-            <line id="link-srv" x1="280" y1="130" x2="500" y2="50" class="topo-link" />
-            <line id="link-canary" x1="280" y1="130" x2="500" y2="130" class="topo-link" />
-            <line id="link-db" x1="280" y1="130" x2="500" y2="210" class="topo-link" />
-
-            <!-- Animated Packet Dot -->
-            <circle id="packetDot" cx="110" cy="130" r="6" class="packet-dot" />
-
-            <!-- Nodes -->
-            <g class="topo-node" id="node-tester" transform="translate(40,95)">
-              <rect width="120" height="70" rx="10" />
-              <text x="60" y="30" text-anchor="middle" class="node-title">Tester / Probe</text>
-              <text x="60" y="50" text-anchor="middle" class="node-sub">198.51.100.42</text>
-            </g>
-
-            <g class="topo-node node-gateway" id="node-gateway" transform="translate(225,90)">
-              <rect width="130" height="80" rx="10" />
-              <text x="65" y="32" text-anchor="middle" class="node-title">MirageNet</text>
-              <text x="65" y="50" text-anchor="middle" class="node-sub">Deception Gateway</text>
-              <text x="65" y="66" text-anchor="middle" class="node-tag">ISOLATED</text>
-            </g>
-
-            <g class="topo-node" id="node-virtual-server" transform="translate(480,18)">
-              <rect width="190" height="62" rx="10" />
-              <text x="95" y="26" text-anchor="middle" class="node-title">Virtual Server &amp; Shell</text>
-              <text x="95" y="46" text-anchor="middle" class="node-sub">Virtual Shell Sandbox</text>
-            </g>
-
-            <g class="topo-node" id="node-honeyfile-vault" transform="translate(480,99)">
-              <rect width="190" height="62" rx="10" />
-              <text x="95" y="26" text-anchor="middle" class="node-title">Digital Canary Vault</text>
-              <text x="95" y="46" text-anchor="middle" class="node-sub">5 Monitored Honeyfiles</text>
-            </g>
-
-            <g class="topo-node" id="node-synthetic-db" transform="translate(480,180)">
-              <rect width="190" height="62" rx="10" />
-              <text x="95" y="26" text-anchor="middle" class="node-title">Decoy Admin &amp; DB</text>
-              <text x="95" y="46" text-anchor="middle" class="node-sub">Synthetic Records Only</text>
-            </g>
-          </svg>
-        </div>
-
-        <!-- CIA Triad Live Bars -->
-        <div class="cia-grid">
-          <div class="cia-item">
-            <div class="cia-head"><span>Confidentiality (AES-256-GCM)</span><span id="ciaCVal">Encrypted</span></div>
-            <div class="bar-track">
-              <div id="ciaCBar" class="bar-fill bar-cyan" style="width: 100%"></div>
-            </div>
+        <div class="kpis">
+          <div class="kpi"><span class="kpi-num" id="kpiSessions">0</span><span class="kpi-lbl">active sessions</span>
           </div>
-          <div class="cia-item">
-            <div class="cia-head"><span>Integrity (SHA-256 + Ed25519)</span><span id="ciaIVal">Verified</span></div>
-            <div class="bar-track">
-              <div id="ciaIBar" class="bar-fill bar-emerald" style="width: 100%"></div>
-            </div>
-          </div>
-          <div class="cia-item">
-            <div class="cia-head"><span>Sandbox Isolation (No Real SSH/OS)</span><span id="ciaAVal">Isolated</span>
-            </div>
-            <div class="bar-track">
-              <div id="ciaABar" class="bar-fill bar-blue" style="width: 100%"></div>
-            </div>
+          <div class="kpi"><span class="kpi-num" id="kpiEvents">0</span><span class="kpi-lbl">events</span></div>
+          <div class="kpi kpi-amber"><span class="kpi-num" id="kpiCanaries">0</span><span class="kpi-lbl">canary
+              hits</span></div>
+          <div class="kpi kpi-rose"><span class="kpi-num" id="kpiRisk">0</span><span class="kpi-lbl">peak risk</span>
           </div>
         </div>
       </div>
 
-      <!-- 2. Attacker Simulation (Interactive Sandbox) -->
-      <div class="card">
-        <div class="card-header">
-          <h2>Attacker Simulation — Fake Linux Terminal &amp; Adaptive Responses</h2>
-          <div class="tab-group">
-            <button class="tab-btn active" data-tab="terminalTab">Fake Linux Terminal</button>
-            <button class="tab-btn" data-tab="adminTab">Decoy Admin Portal</button>
-            <button class="tab-btn" data-tab="canaryTab">Honeyfiles &amp; Beacons</button>
-          </div>
-        </div>
+      <div class="map-stage">
+        <svg id="topologySvg" class="topology" viewBox="0 0 860 340" role="img"
+          aria-label="Attacker traffic flowing from the tester through the MirageNet gateway into three decoys">
+          <defs>
+            <filter id="heatHaze" x="-10%" y="-20%" width="120%" height="140%">
+              <feTurbulence type="fractalNoise" baseFrequency="0.012 0.06" numOctaves="2" seed="4" result="noise">
+                <animate attributeName="baseFrequency" dur="9s" values="0.012 0.06;0.016 0.09;0.012 0.06"
+                  repeatCount="indefinite" />
+              </feTurbulence>
+              <feDisplacementMap in="SourceGraphic" in2="noise" scale="6" />
+            </filter>
+            <filter id="glow" x="-50%" y="-50%" width="200%" height="200%">
+              <feGaussianBlur stdDeviation="4" result="b" />
+              <feMerge>
+                <feMergeNode in="b" />
+                <feMergeNode in="SourceGraphic" />
+              </feMerge>
+            </filter>
+            <radialGradient id="gatewayGrad" cx="50%" cy="50%" r="50%">
+              <stop offset="0" stop-color="#9A8CFF" stop-opacity="0.55" />
+              <stop offset="1" stop-color="#9A8CFF" stop-opacity="0" />
+            </radialGradient>
+          </defs>
 
-        <!-- Quick Attack Scenarios -->
-        <div class="scenario-bar">
-          <span class="scenario-label">Quick Demo Scenarios:</span>
-          <button class="btn btn-sm btn-warn" data-scenario="recon">1. Recon Scan</button>
-          <button class="btn btn-sm btn-danger" data-scenario="canary_exfil">2. Canary Exfiltration</button>
-          <button class="btn btn-sm btn-danger" data-scenario="sqli_admin">3. SQLi on Decoy Admin</button>
-          <button class="btn btn-sm btn-warn" data-scenario="privesc">4. Privilege Escalation</button>
-        </div>
+          <!-- faint survey grid -->
+          <g class="grid-dots" id="gridDots"></g>
 
-        <!-- Terminal Tab -->
-        <div id="terminalTab" class="tab-pane active">
-          <div id="terminalOutput" class="terminal-screen">
-            <div class="term-line term-muted">MirageNet Virtual Server (6.8.0-mirage-deception) — Isolated Sandbox
-              Ready.</div>
-            <div class="term-line term-muted">Type 'help', 'ls', 'find /opt', or 'cat /opt/secrets/aws_credentials.txt'
-            </div>
-          </div>
-          <form id="terminalForm" class="terminal-input-row">
-            <span id="terminalPrompt" class="term-prompt">admin@mirage:/home/admin$</span>
-            <input id="terminalInput" type="text"
-              placeholder="Enter command (e.g. cat /opt/secrets/aws_credentials.txt)" autocomplete="off" />
-            <button type="submit" class="btn btn-primary">Run</button>
-          </form>
-        </div>
+          <!-- links -->
+          <path id="path-gw" class="link" d="M150,170 C210,170 250,170 330,170" />
+          <path id="path-virtual-server" class="link" d="M400,170 C500,170 520,70 640,70" />
+          <path id="path-honeyfile-vault" class="link" d="M400,170 C500,170 540,170 640,170" />
+          <path id="path-synthetic-db" class="link" d="M400,170 C500,170 520,270 640,270" />
+          <path class="link-flow" d="M150,170 C210,170 250,170 330,170" />
+          <path class="link-flow" d="M400,170 C500,170 520,70 640,70" />
+          <path class="link-flow" d="M400,170 C500,170 540,170 640,170" />
+          <path class="link-flow" d="M400,170 C500,170 520,270 640,270" />
 
-        <!-- Decoy Admin Tab -->
-        <div id="adminTab" class="tab-pane">
-          <form id="decoyAdminForm" class="admin-form">
-            <div class="form-row">
-              <input id="decoyUser" type="text" placeholder="Username (try: admin' OR 1=1 --)"
-                value="admin' OR 1=1 --" />
-              <input id="decoyPass" type="password" placeholder="Password" value="test123" />
-              <button type="submit" class="btn btn-danger">Probe Login</button>
-            </div>
-            <div class="form-row">
-              <input id="decoyQuery" type="text" placeholder="Optional SQL Query (e.g. SELECT * FROM api_tokens)" />
-              <button type="button" id="runDecoyQueryBtn" class="btn btn-warn">Run Synthetic Query</button>
-            </div>
-          </form>
-          <pre id="decoyAdminOutput"
-            class="code-box">Decoy Admin Portal ready. All probes are isolated and streamed to the AI Threat Engine.</pre>
-        </div>
+          <!-- attacker -->
+          <g class="node node-attacker" id="node-tester" transform="translate(80,170)">
+            <circle class="node-ring" r="44" />
+            <circle class="node-core" r="30" />
+            <path class="node-icon" d="M-9,-6 a9,9 0 1,1 18,0 a9,9 0 1,1 -18,0 M-15,16 q15,-14 30,0" />
+            <text class="node-label" y="66" text-anchor="middle">Tester</text>
+            <text class="node-sub" id="testerIp" y="82" text-anchor="middle">198.51.100.42</text>
+          </g>
 
-        <!-- Honeyfiles Tab -->
-        <div id="canaryTab" class="tab-pane">
-          <div id="honeyfilesList" class="honey-list"></div>
+          <!-- gateway -->
+          <g class="node node-gateway" id="node-gateway" transform="translate(365,170)">
+            <circle class="gw-aura" r="70" fill="url(#gatewayGrad)" />
+            <circle class="gw-orbit" r="48" />
+            <circle class="node-core" r="34" />
+            <path class="node-icon" d="M-12,6 Q-6,-4 0,6 T12,6 M-12,-4 Q-6,-14 0,-4 T12,-4" />
+            <text class="node-label" y="72" text-anchor="middle">Mirage gateway</text>
+            <text class="node-sub" y="88" text-anchor="middle">isolated sandbox</text>
+          </g>
+
+          <!-- decoys, wrapped in heat haze -->
+          <g class="decoys">
+            <g class="node node-decoy" id="node-virtual-server" transform="translate(700,70)">
+              <rect class="decoy-body" x="-58" y="-26" width="116" height="52" rx="14" />
+              <text class="node-label" y="-2" text-anchor="middle">Linux shell</text>
+              <text class="node-sub" y="15" text-anchor="middle">mirage-srv-01</text>
+            </g>
+            <g class="node node-decoy" id="node-honeyfile-vault" transform="translate(700,170)">
+              <rect class="decoy-body" x="-58" y="-26" width="116" height="52" rx="14" />
+              <text class="node-label" y="-2" text-anchor="middle">Canary vault</text>
+              <text class="node-sub" id="honeyCountLabel" y="15" text-anchor="middle">5 honeyfiles</text>
+            </g>
+            <g class="node node-decoy" id="node-synthetic-db" transform="translate(700,270)">
+              <rect class="decoy-body" x="-58" y="-26" width="116" height="52" rx="14" />
+              <text class="node-label" y="-2" text-anchor="middle">Admin portal</text>
+              <text class="node-sub" y="15" text-anchor="middle">synthetic DB</text>
+            </g>
+          </g>
+
+          <g id="fxLayer"></g>
+        </svg>
+      </div>
+
+      <div class="cia">
+        <div class="cia-item">
+          <span>Confidentiality</span>
+          <div class="cia-track"><i class="cia-fill fill-violet"></i></div><em>AES-256-GCM</em>
+        </div>
+        <div class="cia-item">
+          <span>Integrity</span>
+          <div class="cia-track"><i class="cia-fill fill-teal" id="ciaIBar"></i></div><em id="ciaIVal">Chain
+            verified</em>
+        </div>
+        <div class="cia-item">
+          <span>Isolation</span>
+          <div class="cia-track"><i class="cia-fill fill-sand"></i></div><em>No real OS or egress</em>
         </div>
       </div>
     </section>
 
-    <!-- Right Column: AI Threat Analyst + Real-Time Events + Evidence Vault -->
-    <section class="panel-stack">
-      <!-- 3. Blue Team Dashboard: Threat Profiler & Explainable AI -->
-      <div class="card card-ai">
-        <div class="card-header">
-          <h2>Blue Team Threat Profiler (Rule-Based MITRE Analysis)</h2>
-          <span id="latestRiskBadge" class="risk-badge risk-low">LOW</span>
-        </div>
-        <div id="aiNarrative" class="ai-box">
-          <p class="muted">Waiting for sandbox activity. Run a command or click a Demo Scenario to see deterministic
-            MITRE ATT&amp;CK mapping and explainable rationale.</p>
-        </div>
-        <div class="ai-meta">
-          <div><span class="meta-k">MITRE ATT&amp;CK (Rule-Based):</span> <span id="aiMitre">—</span></div>
-          <div><span class="meta-k">Recommendation:</span> <span id="aiRec">—</span></div>
+    <!-- Threat profile -->
+    <section class="profile-card reveal" style="--i:2" aria-labelledby="profileTitle">
+      <h2 id="profileTitle">Latest threat</h2>
+      <div class="gauge-wrap">
+        <svg class="gauge" viewBox="0 0 200 120" aria-hidden="true">
+          <path class="gauge-track" d="M20,105 A80,80 0 0,1 180,105" />
+          <path id="gaugeArc" class="gauge-arc" d="M20,105 A80,80 0 0,1 180,105" pathLength="100" />
+          <g id="gaugeTicks"></g>
+        </svg>
+        <div class="gauge-readout">
+          <span id="gaugeScore" class="gauge-score">0</span>
+          <span id="latestRiskBadge" class="level level-low">Quiet</span>
         </div>
       </div>
 
-      <!-- 4. Blue Team Live Logs & Attack Timeline -->
-      <div class="card">
-        <div class="card-header">
-          <h2>Live Logs &amp; Attack Timeline</h2>
-          <span class="muted small">Newest first</span>
+      <div id="aiCategory" class="profile-category">Waiting for the first move</div>
+      <p id="aiNarrative" class="profile-text">Run a command in the shell or play a scenario. Each action is mapped
+        to MITRE ATT&amp;CK and scored with the reason shown here.</p>
+      <dl class="profile-meta">
+        <div>
+          <dt>Technique</dt>
+          <dd id="aiMitre">—</dd>
         </div>
-        <div id="eventsFeed" class="events-feed"></div>
+        <div>
+          <dt>Recommended response</dt>
+          <dd id="aiRec">—</dd>
+        </div>
+      </dl>
+      <div class="spark-wrap">
+        <div class="spark-head"><span>Risk over the last events</span><span id="sparkCount"></span></div>
+        <svg id="sparkline" class="sparkline" viewBox="0 0 300 60" preserveAspectRatio="none" aria-hidden="true">
+          <path id="sparkArea" class="spark-area" d="" />
+          <path id="sparkPath" class="spark-path" d="" />
+        </svg>
+      </div>
+      <button id="generateReportBtn" class="btn btn-primary btn-block" type="button">Open incident report</button>
+    </section>
+
+    <!-- Attacker console -->
+    <section class="console-card reveal" style="--i:3" aria-labelledby="consoleTitle">
+      <div class="console-head">
+        <h2 id="consoleTitle">Attacker console</h2>
+        <div class="tabs" role="tablist">
+          <button class="tab active" role="tab" aria-selected="true" data-tab="terminalTab"
+            type="button">Shell</button>
+          <button class="tab" role="tab" aria-selected="false" data-tab="adminTab" type="button">Admin portal</button>
+          <button class="tab" role="tab" aria-selected="false" data-tab="canaryTab" type="button">Honeyfiles</button>
+          <span class="tab-ink" aria-hidden="true"></span>
+        </div>
       </div>
 
-      <!-- 5. Protected Evidence Vault -->
-      <div class="card">
-        <div class="card-header">
-          <h2>Secure Evidence Vault (AES-256-GCM + Ed25519)</h2>
-          <span id="vaultCount" class="pill">0 sealed</span>
+      <div class="scenarios">
+        <span class="scenarios-label">Play a scenario</span>
+        <button class="chip chip-sand" data-scenario="recon" type="button">Reconnaissance</button>
+        <button class="chip chip-amber" data-scenario="canary_exfil" type="button">Steal cloud keys</button>
+        <button class="chip chip-rose" data-scenario="sqli_admin" type="button">SQL injection</button>
+        <button class="chip chip-violet" data-scenario="privesc" type="button">Privilege escalation</button>
+      </div>
+      <div class="scenario-progress" aria-hidden="true"><i id="scenarioBar"></i></div>
+
+      <div id="terminalTab" class="pane active" role="tabpanel">
+        <div id="terminalOutput" class="terminal" tabindex="0" aria-live="polite">
+          <div class="term-line term-muted">MirageNet virtual server 6.8.0-mirage-deception. Isolated sandbox ready.</div>
+          <div class="term-line term-muted">Try help, find /opt, or cat /opt/secrets/aws_credentials.txt. Use ↑ ↓ for history, clear to wipe the screen.</div>
         </div>
-        <div id="evidenceList" class="evidence-list"></div>
+        <form id="terminalForm" class="term-input">
+          <span id="terminalPrompt" class="term-prompt">admin@mirage:/home/admin$</span>
+          <input id="terminalInput" type="text" autocomplete="off" spellcheck="false"
+            aria-label="Shell command" placeholder="type a command" />
+          <button type="submit" class="btn btn-primary btn-sm">Run</button>
+        </form>
+      </div>
+
+      <div id="adminTab" class="pane" role="tabpanel">
+        <form id="decoyAdminForm" class="admin-form">
+          <div class="portal-brand">MirageCorp internal admin</div>
+          <label class="field"><span>Username</span>
+            <input id="decoyUser" type="text" value="admin' OR 1=1 --" autocomplete="off" />
+          </label>
+          <label class="field"><span>Password</span>
+            <input id="decoyPass" type="password" value="test123" autocomplete="off" />
+          </label>
+          <button type="submit" class="btn btn-rose">Try login</button>
+          <label class="field field-wide"><span>SQL query against the synthetic database</span>
+            <input id="decoyQuery" type="text" placeholder="SELECT * FROM api_tokens" autocomplete="off" />
+          </label>
+          <button type="button" id="runDecoyQueryBtn" class="btn btn-amber">Run query</button>
+        </form>
+        <div id="decoyAdminOutput" class="admin-output">
+          <p class="muted">Every login attempt and query here is recorded and scored. Results come from synthetic
+            tables.</p>
+        </div>
+      </div>
+
+      <div id="canaryTab" class="pane" role="tabpanel">
+        <p class="muted small pane-intro">These files look valuable and are planted on the decoy host. Reading one,
+          or opening its beacon link, raises a canary alert.</p>
+        <div id="honeyfilesList" class="honey-list"></div>
+      </div>
+    </section>
+
+    <!-- Live timeline -->
+    <section class="timeline-card reveal" style="--i:4" aria-labelledby="timelineTitle">
+      <div class="timeline-head">
+        <h2 id="timelineTitle">Live timeline</h2>
+        <div class="seg" role="group" aria-label="Timeline scope">
+          <button class="seg-btn active" data-scope="all" type="button">All sessions</button>
+          <button class="seg-btn" data-scope="session" type="button">This session</button>
+        </div>
+      </div>
+      <ol id="eventsFeed" class="timeline" aria-live="polite"></ol>
+      <div id="eventsEmpty" class="empty">
+        <p>No activity yet. Play a scenario or run a command in the shell to see events arrive here.</p>
+      </div>
+    </section>
+
+    <!-- Evidence chain -->
+    <section class="chain-card reveal" style="--i:5" aria-labelledby="chainTitle">
+      <div class="chain-head">
+        <div>
+          <h2 id="chainTitle">Evidence chain</h2>
+          <p class="sub">Each event is encrypted with AES-256-GCM, linked to the previous one by SHA-256 and signed
+            with Ed25519. Decrypting needs an admin sign-in.</p>
+        </div>
+        <div class="chain-actions">
+          <span id="vaultCount" class="count-chip">0 sealed</span>
+          <span id="kpiIntegrity" class="integrity-chip" data-ok="true">Verified</span>
+          <button id="verifyEvidenceBtn" class="btn btn-teal" type="button">Verify chain</button>
+        </div>
+      </div>
+      <div class="chain-scroller">
+        <ol id="evidenceList" class="chain"></ol>
+        <div id="chainEmpty" class="empty empty-inline">
+          <p>The chain starts with the first recorded event.</p>
+        </div>
       </div>
     </section>
   </main>
 
-  <!-- Incident Report Modal -->
-  <div id="reportModal" class="modal hidden">
-    <div class="modal-content">
-      <div class="modal-header">
-        <h2>Automated Incident Report</h2>
+  <footer class="foot">Local demonstration only. All hosts, files, credentials and database rows are synthetic.
+  </footer>
+
+  <!-- Toasts -->
+  <div id="toastStack" class="toast-stack" aria-live="assertive"></div>
+
+  <!-- Incident report modal -->
+  <div id="reportModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="reportTitle">
+    <div class="modal-scrim" data-close="reportModal"></div>
+    <div class="modal-panel modal-wide">
+      <div class="modal-head">
+        <div>
+          <h2 id="reportTitle">Incident report</h2>
+          <p id="reportMeta" class="sub"></p>
+        </div>
         <div class="modal-actions">
-          <button id="downloadReportBtn" class="btn btn-emerald">Download JSON</button>
-          <button id="closeReportModal" class="btn btn-ghost">Close</button>
+          <button id="downloadReportBtn" class="btn btn-teal" type="button">Download JSON</button>
+          <button class="btn btn-quiet" data-close="reportModal" type="button">Close</button>
         </div>
       </div>
-      <pre id="reportContent" class="code-box report-box"></pre>
+      <div id="reportContent" class="report"></div>
     </div>
   </div>
 
-  <!-- RBAC Login Modal -->
-  <div id="authModal" class="modal hidden">
-    <div class="modal-content modal-sm">
-      <div class="modal-header">
-        <h2>SOC RBAC Authentication</h2>
-        <button id="closeAuthModal" class="btn btn-ghost">Close</button>
+  <!-- Decrypt modal -->
+  <div id="decryptModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="decryptTitle">
+    <div class="modal-scrim" data-close="decryptModal"></div>
+    <div class="modal-panel">
+      <div class="modal-head">
+        <div>
+          <h2 id="decryptTitle">Decrypted evidence</h2>
+          <p id="decryptMeta" class="sub"></p>
+        </div>
+        <button class="btn btn-quiet" data-close="decryptModal" type="button">Close</button>
       </div>
-      <p class="muted small">Use a configured local demo account. The public demo credentials are listed in the README.
-      </p>
+      <pre id="decryptContent" class="code"></pre>
+    </div>
+  </div>
+
+  <!-- Auth modal -->
+  <div id="authModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="authTitle">
+    <div class="modal-scrim" data-close="authModal"></div>
+    <div class="modal-panel modal-narrow">
+      <div class="modal-head">
+        <h2 id="authTitle">Sign in to the SOC</h2>
+        <button class="btn btn-quiet" data-close="authModal" type="button">Close</button>
+      </div>
+      <p class="muted small">Admins can decrypt evidence. Analysts and auditors can verify the chain and read reports.
+        Demo passwords are listed in the README.</p>
+      <div class="quick-users" role="group" aria-label="Demo accounts">
+        <button class="chip chip-violet" data-user="soc_admin" type="button">soc_admin</button>
+        <button class="chip chip-sand" data-user="analyst_1" type="button">analyst_1</button>
+        <button class="chip chip-sand" data-user="auditor_1" type="button">auditor_1</button>
+      </div>
       <form id="authForm" class="auth-form">
-        <input id="authUser" type="text" placeholder="Username" required />
-        <input id="authPass" type="password" placeholder="Password" required />
-        <button type="submit" class="btn btn-primary">Sign In</button>
+        <label class="field"><span>Username</span><input id="authUser" type="text" required
+            autocomplete="username" /></label>
+        <label class="field"><span>Password</span><input id="authPass" type="password" required
+            autocomplete="current-password" /></label>
+        <button type="submit" class="btn btn-primary btn-block" id="authSubmit">Sign in</button>
+        <button type="button" class="btn btn-quiet btn-block hidden" id="logoutBtn">Sign out</button>
       </form>
-      <div id="authStatusMsg" class="small muted"></div>
+      <div id="authStatusMsg" class="auth-msg" role="status"></div>
     </div>
   </div>
 

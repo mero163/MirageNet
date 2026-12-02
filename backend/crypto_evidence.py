@@ -202,6 +202,9 @@ class RBACManager:
         self._tokens[token] = session_info
         return session_info
 
+    def logout(self, token: str | None) -> bool:
+        return bool(token) and self._tokens.pop(token, None) is not None
+
     def check_permission(self, token: str | None, permission: str) -> dict[str, str]:
         if not token or token not in self._tokens:
             # Default demo analyst context when unauthenticated in local MVP mode,

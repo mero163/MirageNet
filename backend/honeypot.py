@@ -4,11 +4,17 @@ from __future__ import annotations
 
 import copy
 import posixpath
+import re
 import uuid
 from datetime import datetime, timezone
 from typing import Any
 
 from .canary import HONEYFILES, CanaryMonitor
+from .threat_engine import SQL_COMMENT_PATTERN
+
+DIR_MARKER = ".mirage_dir"
+SQLI_REGEX = re.compile(r"' or 1=1|\bor 1=1\b|union select|drop table|" + SQL_COMMENT_PATTERN, re.IGNORECASE)
+FILE_READERS = {"cat", "head", "tail", "less", "more"}
 
 BASE_FILESYSTEM: dict[str, str] = {
     "/home/admin/notes.txt": (
@@ -76,9 +82,12 @@ class HoneypotSession:
     def resolve_path(self, target: str) -> str:
         if not target:
             return self.cwd
-        if target.startswith("/"):
-            return posixpath.normpath(target)
-        return posixpath.normpath(posixpath.join(self.cwd, target))
+        if target == "~" or target.startswith("~/"):
+            target = "/home/admin" + target[1:]
+        joined = target if target.startswith("/") else posixpath.join(self.cwd, target)
+        norm = posixpath.normpath(joined)
+        # posixpath keeps a leading "//"; collapse it so "//opt/x" cannot dodge canary lookups.
+        return "/" + norm.lstrip("/")
 
     def list_dir(self, path: str) -> list[str]:
         norm = path.rstrip("/") or "/"
@@ -88,9 +97,13 @@ class HoneypotSession:
             if fpath.startswith(prefix):
                 rest = fpath[len(prefix) :]
                 first = rest.split("/", 1)[0]
-                if first:
+                if first and first != DIR_MARKER:
                     entries.add(first + ("/" if "/" in rest else ""))
         return sorted(entries)
+
+    def track_resource(self, resource: str) -> None:
+        if resource not in self.accessed_resources:
+            self.accessed_resources.append(resource)
 
     def dir_exists(self, path: str) -> bool:
         if path == "/":
@@ -145,7 +158,7 @@ class HoneypotEnvironment:
         if verb == "help":
             output = (
                 "MirageNet Virtual Shell (Isolated Sandbox)\n"
-                "Available commands: ls, cd, pwd, cat, find, grep, whoami, id, uname, ps, netstat, env, history, help"
+                "Available commands: ls, cd, pwd, cat, head, tail, find, grep, echo, whoami, id, uname, ps, netstat, env, history, help"
             )
         elif verb == "pwd":
             output = session.cwd
@@ -177,7 +190,14 @@ class HoneypotEnvironment:
         elif verb == "ls":
             target = session.resolve_path(args[0]) if args and not args[0].startswith("-") else session.cwd
             entries = session.list_dir(target)
-            output = "  ".join(entries) if entries else f"ls: cannot access '{target}': No such file or directory"
+            if entries:
+                output = "  ".join(entries)
+            elif target in session.files:
+                output = posixpath.basename(target)
+            elif session.dir_exists(target):
+                output = ""
+            else:
+                output = f"ls: cannot access '{target}': No such file or directory"
             accessed_resource = target
         elif verb == "cd":
             target = session.resolve_path(args[0] if args else "/home/admin")
@@ -186,22 +206,38 @@ class HoneypotEnvironment:
                 output = ""
             else:
                 output = f"bash: cd: {target}: No such directory"
+        elif verb == "echo":
+            output = " ".join(args)
         elif verb == "find":
             root = session.resolve_path(args[0]) if args else "/"
-            matches = sorted(p for p in session.files if p.startswith(root if root != "/" else "/"))
-            output = "\n".join(matches)
+            prefix = "/" if root == "/" else root.rstrip("/") + "/"
+            matches = sorted(
+                p for p in session.files
+                if (p == root or p.startswith(prefix)) and not p.endswith("/" + DIR_MARKER)
+            )
+            output = "\n".join(matches) if matches else f"find: '{root}': No such file or directory"
             accessed_resource = root
-        elif verb == "cat":
-            if not args:
-                output = "cat: missing file operand"
+        elif verb in FILE_READERS:
+            line_count, paths = self._parse_reader_args(args)
+            if not paths:
+                output = f"{verb}: missing file operand"
             else:
-                target = session.resolve_path(args[0])
+                target = session.resolve_path(paths[0])
                 accessed_resource = target
                 if target in session.files:
-                    output = session.files[target]
-                    canary_trigger = self.canary_monitor.check_access(session_id, target, "cat")
+                    content = session.files[target]
+                    lines = content.splitlines()
+                    if verb == "head":
+                        output = "\n".join(lines[:line_count])
+                    elif verb == "tail":
+                        output = "\n".join(lines[-line_count:]) if line_count else ""
+                    else:
+                        output = content
+                    canary_trigger = self.canary_monitor.check_access(session_id, target, verb)
+                elif session.dir_exists(target):
+                    output = f"{verb}: {target}: Is a directory"
                 else:
-                    output = f"cat: {target}: No such file or directory"
+                    output = f"{verb}: {target}: No such file or directory"
         elif verb == "grep":
             if len(args) < 2:
                 output = "Usage: grep <pattern> <file>"
@@ -218,8 +254,8 @@ class HoneypotEnvironment:
             # Adaptive AI Engine: maintain consistent virtual state for novel/unrecognized commands
             output = self._adaptive_ai_response(session, verb, args)
 
-        if accessed_resource and accessed_resource not in session.accessed_resources:
-            session.accessed_resources.append(accessed_resource)
+        if accessed_resource:
+            session.track_resource(accessed_resource)
 
         return {
             "output": output,
@@ -233,12 +269,11 @@ class HoneypotEnvironment:
         session = self.get_session(session_id)
         if session.status != "ACTIVE":
             raise RuntimeError("Session is closed")
-        lowered = f"{username} {password} {query}".lower()
-        is_sqli = any(tok in lowered for tok in ("' or 1=1", "union select", "drop table", "--"))
+        is_sqli = any(SQLI_REGEX.search(value) for value in (username, password, query) if value)
 
         if query:
             table_name = "users" if "user" in query.lower() else ("transactions" if "trans" in query.lower() else "api_tokens")
-            session.accessed_resources.append(f"synthetic_db:{table_name}")
+            session.track_resource(f"synthetic_db:{table_name}")
             return {
                 "authenticated": True,
                 "sqli_detected": is_sqli,
@@ -248,7 +283,7 @@ class HoneypotEnvironment:
             }
 
         if is_sqli or (username == "admin" and password == "admin123"):
-            session.accessed_resources.append("decoy_admin:/login")
+            session.track_resource("decoy_admin:/login")
             return {
                 "authenticated": True,
                 "sqli_detected": is_sqli,
@@ -262,6 +297,27 @@ class HoneypotEnvironment:
             "sqli_detected": False,
             "message": "Invalid decoy credentials. Try SQLi probe or decoy creds (admin / admin123) to test detection.",
         }
+
+    @staticmethod
+    def _parse_reader_args(args: list[str]) -> tuple[int, list[str]]:
+        """Split `head`/`tail`-style arguments into (line count, file paths), honouring -n N, -nN and -N."""
+        line_count = 10
+        paths: list[str] = []
+        expect_value = False
+        for arg in args:
+            if expect_value:
+                expect_value = False
+                if arg.isdigit():
+                    line_count = int(arg)
+            elif arg in {"-n", "-c"}:
+                expect_value = True
+            elif arg.startswith("-n") and arg[2:].isdigit():
+                line_count = int(arg[2:])
+            elif arg.startswith("-") and arg[1:].isdigit():
+                line_count = int(arg[1:])
+            elif not arg.startswith("-"):
+                paths.append(arg)
+        return line_count, paths
 
     def _adaptive_ai_response(self, session: HoneypotSession, verb: str, args: list[str]) -> str:
         """AI Illusion Engine: Prompt-engineered stateful simulation (zero real OS or SSH execution)."""
@@ -287,8 +343,14 @@ class HoneypotEnvironment:
             return f"[{verb}] Simulated sandbox response for admin on mirage-srv-01: access restricted & logged."
 
         if verb in {"touch", "mkdir"} and args:
-            target = session.resolve_path(args[0])
-            session.files[target] = f"# Virtual artifact created during session {session.session_id}\n"
+            target = session.resolve_path(next((a for a in args if not a.startswith("-")), args[0]))
+            if verb == "mkdir":
+                if target in session.files or session.dir_exists(target):
+                    return f"mkdir: cannot create directory '{target}': File exists"
+                session.files[f"{target.rstrip('/')}/{DIR_MARKER}"] = ""
+            elif target not in session.files:
+                # Never overwrite existing files (and especially not canary honeyfiles).
+                session.files[target] = f"# Virtual artifact created during session {session.session_id}\n"
             note = f"AI Illusion Engine: Persisted virtual artifact '{target}' in session state."
             session.adaptive_notes.append(note)
             return f"[AI Illusion Sandbox] Created virtual resource: {target}"
