@@ -17,9 +17,9 @@ Open <http://127.0.0.1:8000>. The dashboard starts with a demo session. Create a
 
 ## Deploy on Vercel
 
-The repository is ready for Vercel: the root `app.py` exposes the FastAPI app, `.python-version` pins Python 3.12, and `.vercelignore` keeps the old prototype and tests out of the deployment.
+The repository is ready for Vercel: the root `app.py` exposes the FastAPI app, `.python-version` pins Python 3.12, and `.vercelignore` keeps the tests out of the deployment.
 
-1. Import the GitHub repository in Vercel. Leave **Root Directory** empty (the repository root). Do not point it at `MirageNet/`, which is the old prototype.
+1. Import the GitHub repository in Vercel. Leave **Root Directory** as `./` (the repository root) and use the **FastAPI** preset.
 2. Connect shared storage: in the Vercel project open **Storage**, add **Upstash Redis** from the Marketplace, and connect it to the project. MirageNet reads `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` or `KV_REST_API_URL` / `KV_REST_API_TOKEN`, whichever the integration provides.
 3. Optional: add an environment variable `MIRAGENET_SECRET` with a long random value. The evidence encryption and signing keys are then derived from it instead of being generated once and stored in Redis.
 4. Redeploy after adding storage or variables, so the new values take effect.
@@ -50,7 +50,6 @@ Passwords are stored as salted PBKDF2 verifiers. The evidence vault uses AES-256
 - `backend/`: FastAPI app, virtual honeypot, canary registry, threat analyzer, and evidence vault.
 - `frontend/`: static SOC dashboard served by FastAPI.
 - `tests/`: backend and API tests.
-- `MirageNet/`: an older standalone prototype retained for reference. Use the root app above; the prototype has a separate, less hardened server and database.
 
 ## Run checks
 

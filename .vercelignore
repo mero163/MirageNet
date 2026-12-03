@@ -1,5 +1,4 @@
 # Keep the deployment to the maintained app only.
-MirageNet/
 tests/
 .venv/
 .pytest_cache/
