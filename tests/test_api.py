@@ -241,7 +241,14 @@ def test_reports_are_scoped_to_their_session(client: TestClient, session_id: str
 def test_dashboard_snapshot_shape(client: TestClient, session_id: str) -> None:
     terminal(client, session_id, "whoami")
     snap = client.get("/api/dashboard/state").json()
-    assert set(snap) == {"sessions", "events", "canary_triggers", "honeyfiles", "evidence_records", "integrity", "audit_log"}
+    assert set(snap) == {
+        "sessions", "events", "canary_triggers", "honeyfiles", "evidence_records", "integrity", "audit_log",
+        "version", "storage",
+    }
+    assert snap["storage"] == {"kind": "memory", "shared": False}
+    # polling with the current version returns a tiny "unchanged" reply
+    assert client.get(f"/api/dashboard/state?since={snap['version']}").json() == {"unchanged": True, "version": snap["version"]}
+    assert "sessions" in client.get("/api/dashboard/state?since=-1").json()
     assert len(snap["honeyfiles"]) == 5
     session = next(s for s in snap["sessions"] if s["session_id"] == session_id)
     assert session["event_count"] == 1 and session["max_risk_score"] == 32

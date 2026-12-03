@@ -78,6 +78,49 @@ class HoneypotSession:
         self.max_risk_score = 0
         self.events: list[dict[str, Any]] = []
         self.adaptive_notes: list[str] = []
+        self.event_seq = 0
+
+    def next_event_id(self) -> str:
+        self.event_seq += 1
+        return f"EVT-{self.event_seq:03d}"
+
+    # ---- persistence: only the difference from the base filesystem is stored ----
+    def export_state(self) -> dict[str, Any]:
+        return {
+            "session_id": self.session_id,
+            "tester_label": self.tester_label,
+            "source_ip": self.source_ip,
+            "started_at": self.started_at,
+            "ended_at": self.ended_at,
+            "status": self.status,
+            "cwd": self.cwd,
+            "files_changed": {k: v for k, v in self.files.items() if BASE_FILESYSTEM.get(k) != v},
+            "files_removed": [k for k in BASE_FILESYSTEM if k not in self.files],
+            "command_history": self.command_history,
+            "accessed_resources": self.accessed_resources,
+            "max_risk_score": self.max_risk_score,
+            "events": self.events,
+            "adaptive_notes": self.adaptive_notes,
+            "event_seq": self.event_seq,
+        }
+
+    @classmethod
+    def from_state(cls, data: dict[str, Any]) -> "HoneypotSession":
+        session = cls(data["session_id"], data["tester_label"], data["source_ip"])
+        session.started_at = data["started_at"]
+        session.ended_at = data.get("ended_at")
+        session.status = data["status"]
+        session.cwd = data["cwd"]
+        for path in data.get("files_removed", []):
+            session.files.pop(path, None)
+        session.files.update(data.get("files_changed", {}))
+        session.command_history = list(data.get("command_history", []))
+        session.accessed_resources = list(data.get("accessed_resources", []))
+        session.max_risk_score = int(data.get("max_risk_score", 0))
+        session.events = list(data.get("events", []))
+        session.adaptive_notes = list(data.get("adaptive_notes", []))
+        session.event_seq = int(data.get("event_seq", len(session.events)))
+        return session
 
     def resolve_path(self, target: str) -> str:
         if not target:
@@ -124,6 +167,23 @@ class HoneypotEnvironment:
         session = HoneypotSession(session_id=session_id, tester_label=tester_label, source_ip=source_ip)
         self.sessions[session_id] = session
         return session
+
+    def export_state(self) -> dict[str, Any]:
+        return {"sessions": [s.export_state() for s in self.sessions.values()]}
+
+    def import_state(self, data: dict[str, Any]) -> None:
+        self.sessions = {s["session_id"]: HoneypotSession.from_state(s) for s in data.get("sessions", [])}
+
+    def prune(self, max_sessions: int, max_events_per_session: int, max_history: int = 200) -> None:
+        """Bound stored state: drop the oldest sessions (closed ones first) and trim long event lists."""
+        if len(self.sessions) > max_sessions:
+            ordered = sorted(self.sessions.values(), key=lambda s: (s.status == "ACTIVE", s.started_at))
+            for victim in ordered[: len(self.sessions) - max_sessions]:
+                del self.sessions[victim.session_id]
+        for session in self.sessions.values():
+            session.events = session.events[-max_events_per_session:]
+            session.command_history = session.command_history[-max_history:]
+            session.adaptive_notes = session.adaptive_notes[-max_history:]
 
     def get_session(self, session_id: str) -> HoneypotSession:
         if session_id not in self.sessions:

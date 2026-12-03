@@ -11,6 +11,7 @@ import backend.app as app_module
 from backend.canary import CanaryMonitor
 from backend.crypto_evidence import EvidenceVault, RBACManager
 from backend.honeypot import HoneypotEnvironment
+from backend.state_store import MemoryStore, StateSync
 
 ADMIN = ("soc_admin", "MirageAdmin!2026")
 ANALYST = ("analyst_1", "MirageAnalyst!2026")
@@ -33,6 +34,9 @@ def fresh_state(monkeypatch: pytest.MonkeyPatch, _shared_rbac: RBACManager) -> a
     monkeypatch.setattr(app_module, "evidence_vault", EvidenceVault())
     monkeypatch.setattr(app_module, "rbac_manager", _shared_rbac)
     monkeypatch.setattr(app_module, "ws_manager", app_module.ConnectionManager())
+    monkeypatch.setattr(
+        app_module, "state_sync", StateSync(MemoryStore(), app_module._components, seed=app_module._seed_demo_session)
+    )
     return env
 
 

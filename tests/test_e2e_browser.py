@@ -201,3 +201,41 @@ def test_mobile_layout_has_no_horizontal_overflow(browser, server_url) -> None:
     overflow = pg.evaluate("() => document.documentElement.scrollWidth - window.innerWidth")
     context.close()
     assert overflow <= 1
+
+
+def test_serverless_conditions_polling_shared_store_and_cold_start(browser, server_url, monkeypatch) -> None:
+    """Vercel-like run: no WebSocket, state in (fake) Upstash Redis, and the instance restarts mid-session."""
+    from backend.state_store import StateSync
+    from tests.test_state_store import FakeUpstash, _cold_start
+
+    fake = FakeUpstash()
+    monkeypatch.setattr(
+        app_module, "state_sync", StateSync(fake.store(), app_module._components, seed=app_module._seed_demo_session, secret="")
+    )
+    context = browser.new_context(viewport={"width": 1440, "height": 1000})
+    pg = context.new_page()
+    errors: list[str] = []
+    pg.on("pageerror", lambda exc: errors.append(str(exc)))
+    pg.route_web_socket("**/ws/soc", lambda ws: ws.close())  # force the polling path
+    pg.goto(server_url)
+    pg.wait_for_selector("#wsStatus[data-state=live]")
+    assert "shared Redis" in pg.text_content("#storageNote")
+
+    sid = new_session(pg)
+    pg.fill("#terminalInput", "cat /opt/secrets/aws_credentials.txt")
+    pg.press("#terminalInput", "Enter")
+    pg.wait_for_selector(".toast:has-text('Canary CNR-AWS-9041 tripped')")
+
+    _cold_start(fake, monkeypatch)  # every in-process object is gone; only Redis remains
+
+    # Another client acts on the same session; the open page must catch up through polling alone.
+    resp = httpx.post(f"{server_url}/api/sessions/{sid}/terminal", json={"command": "cat /var/www/app/.env"})
+    assert resp.status_code == 200 and resp.json()["event"]["event_id"] == "EVT-002"
+    pg.wait_for_selector(".toast:has-text('Canary CNR-ENV-5502 tripped')", timeout=12_000)
+    pg.click(".seg-btn[data-scope=session]")
+    assert pg.locator("#eventsFeed .tl-item").count() == 2
+
+    pg.click("#verifyEvidenceBtn")
+    pg.wait_for_selector(".toast:has-text('Evidence chain verified')")
+    context.close()
+    assert errors == []

@@ -122,6 +122,15 @@ class CanaryMonitor:
         self._triggers.append(trigger)
         return trigger
 
+    def export_state(self) -> dict[str, Any]:
+        return {"triggers": self._triggers}
+
+    def import_state(self, data: dict[str, Any]) -> None:
+        self._triggers = list(data.get("triggers", []))
+
+    def prune(self, keep_sessions: set[str], max_triggers: int) -> None:
+        self._triggers = [t for t in self._triggers if t["session_id"] in keep_sessions][-max_triggers:]
+
     def list_honeyfiles(self) -> list[dict[str, str]]:
         return [
             {

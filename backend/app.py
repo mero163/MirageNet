@@ -9,24 +9,31 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, AsyncIterator
 
-from fastapi import FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
 from .canary import CanaryMonitor
 from .crypto_evidence import EvidenceVault, RBACManager
 from .honeypot import HoneypotEnvironment
+from .state_store import Components, StateStoreError, StateSync, store_from_env
 from .threat_engine import AIThreatAnalyzer, risk_level_for
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 FRONTEND_DIR = BASE_DIR / "frontend"
 
 
+def _seed_demo_session(components: Components) -> None:
+    if not components.env.sessions:
+        components.env.create_session(tester_label="Demo-Security-Tester", source_ip="198.51.100.42")
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-    if not honeypot_env.sessions:
-        honeypot_env.create_session(tester_label="Demo-Security-Tester", source_ip="198.51.100.42")
+    # With a shared store the demo session is seeded on the first request instead (see StateSync).
+    if not state_sync.store.shared:
+        _seed_demo_session(_components())
     yield
 
 
@@ -41,6 +48,33 @@ honeypot_env = HoneypotEnvironment(canary_monitor=canary_monitor)
 threat_analyzer = AIThreatAnalyzer()
 evidence_vault = EvidenceVault()
 rbac_manager = RBACManager()
+
+
+def _components() -> Components:
+    # Looked up at call time so tests can swap the module-level objects.
+    return Components(canary_monitor, honeypot_env, evidence_vault, rbac_manager)
+
+
+state_sync = StateSync(store_from_env(), _components, seed=_seed_demo_session)
+
+
+def _is_mutating(request: Request) -> bool:
+    if request.method not in {"GET", "HEAD", "OPTIONS"}:
+        return True
+    path = request.url.path
+    # These GETs write state: a beacon hit records an event, a decrypt writes the audit log.
+    return path.startswith("/api/canary/beacon/") or (path.startswith("/api/evidence/") and path.endswith("/decrypt"))
+
+
+@app.middleware("http")
+async def sync_shared_state(request: Request, call_next):
+    if not request.url.path.startswith("/api/"):
+        return await call_next(request)
+    try:
+        async with state_sync.request_scope(mutating=_is_mutating(request)):
+            return await call_next(request)
+    except StateStoreError as exc:
+        return JSONResponse(status_code=503, content={"detail": f"Shared state store unavailable: {exc}"})
 
 
 class ConnectionManager:
@@ -148,7 +182,7 @@ def _record_and_analyze_event(
     session.max_risk_score = max(session.max_risk_score, analysis["risk_score"])
 
     event_obj: dict[str, Any] = {
-        "event_id": f"EVT-{len(session.events) + 1:03d}",
+        "event_id": session.next_event_id(),
         "session_id": session_id,
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "event_type": event_type,
@@ -193,6 +227,8 @@ def _build_state_snapshot() -> dict[str, Any]:
         "evidence_records": evidence_vault.list_records()[-30:],
         "integrity": integrity,
         "audit_log": evidence_vault.get_audit_log()[-25:],
+        "version": state_sync.version,
+        "storage": state_sync.storage_info,
     }
 
 
@@ -212,7 +248,10 @@ def logout(x_auth_token: str | None = Header(default=None)) -> dict[str, Any]:
 
 # --- Dashboard State ---
 @app.get("/api/dashboard/state")
-def get_dashboard_state() -> dict[str, Any]:
+def get_dashboard_state(since: int | None = None) -> dict[str, Any]:
+    # Polling clients pass the version they already have; skip the full snapshot when nothing changed.
+    if since is not None and since == state_sync.version:
+        return {"unchanged": True, "version": state_sync.version}
     return _build_state_snapshot()
 
 
@@ -478,7 +517,13 @@ def generate_incident_report(session_id: str) -> dict[str, Any]:
 async def soc_websocket(websocket: WebSocket) -> None:
     await ws_manager.connect(websocket)
     try:
-        await websocket.send_json({"type": "state_update", "state": _build_state_snapshot()})
+        try:
+            async with state_sync.request_scope(mutating=False):
+                snapshot = _build_state_snapshot()
+        except StateStoreError:
+            await websocket.close(code=1011)
+            return
+        await websocket.send_json({"type": "state_update", "state": snapshot})
         while True:
             await websocket.receive_text()
     except WebSocketDisconnect:

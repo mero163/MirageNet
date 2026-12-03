@@ -2172,6 +2172,18 @@ select:hover {
   animation-delay: calc(var(--n, 0) * 60ms);
 }
 
+.storage-note {
+  margin-top: 4px;
+}
+
+.storage-note[data-tone="ok"] {
+  color: var(--teal);
+}
+
+.storage-note[data-tone="warn"] {
+  color: var(--amber);
+}
+
 .foot {
   position: relative;
   z-index: 1;

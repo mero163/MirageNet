@@ -28,6 +28,10 @@ const state = {
   historyIdx: -1,
   scenario: null, // { id, total, done }
   lastLatestKey: null,
+  version: null,
+  wsOpen: false,
+  pollTimer: null,
+  lastStoreErrorToast: 0,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -94,6 +98,7 @@ const els = {
   authStatusMsg: $("authStatusMsg"),
   toastStack: $("toastStack"),
   scenarioBar: $("scenarioBar"),
+  storageNote: $("storageNote"),
   fxLayer: $("fxLayer"),
   gridDots: $("gridDots"),
 };
@@ -607,6 +612,16 @@ function renderDashboard(snap) {
   animateNumber(els.kpiCanaries, snap.canary_triggers.length);
   animateNumber(els.kpiRisk, maxRisk);
 
+  if (typeof snap.version === "number") state.version = snap.version;
+  renderStorage(snap.storage);
+
+  // Events this client has not seen yet drive the map animation. Diffing the state (rather than
+  // relying on push messages) works the same over WebSocket, polling, or after a serverless hop.
+  if (!state.firstRender) {
+    const fresh = snap.events.filter((e) => !state.seenEvents.has(`${e.session_id}:${e.event_id}`));
+    fresh.slice(0, 3).reverse().forEach((event, i) => setTimeout(() => animatePacket(event), i * 420));
+  }
+
   renderHoneyfiles(snap.honeyfiles, snap.canary_triggers);
   renderProfile(snap.events);
   renderTimeline(snap.events);
@@ -630,8 +645,62 @@ function renderDashboard(snap) {
   }
 }
 
-async function refreshState() {
-  renderDashboard(await requestJson("/api/dashboard/state"));
+function renderStorage(storage) {
+  if (!storage) return;
+  const local = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
+  if (storage.shared) {
+    els.storageNote.textContent = "Data is kept in shared Redis storage.";
+    els.storageNote.dataset.tone = "ok";
+  } else if (local) {
+    els.storageNote.textContent = "Data is kept in server memory and resets when the server restarts.";
+    els.storageNote.dataset.tone = "";
+  } else {
+    els.storageNote.textContent = "No shared storage is connected, so sessions can reset or go missing between requests. Connect Upstash Redis to this deployment to keep them.";
+    els.storageNote.dataset.tone = "warn";
+  }
+}
+
+async function refreshState({ full = false } = {}) {
+  const since = !full && state.version !== null ? `?since=${state.version}` : "";
+  const snap = await requestJson(`/api/dashboard/state${since}`);
+  if (!snap.unchanged) renderDashboard(snap);
+  return snap;
+}
+
+function handleSyncError(error) {
+  if (error.status === 503 && Date.now() - state.lastStoreErrorToast > 60000) {
+    state.lastStoreErrorToast = Date.now();
+    toast("Storage unavailable", error.message, "error", 7000);
+  }
+}
+
+/* Polling keeps every tab in step even when requests land on different server instances. */
+function schedulePoll(delay) {
+  clearTimeout(state.pollTimer);
+  state.pollTimer = setTimeout(poll, delay);
+}
+
+async function poll() {
+  if (document.hidden) {
+    schedulePoll(4000);
+    return;
+  }
+  try {
+    await refreshState();
+    if (!state.wsOpen) setLive("live", "Live");
+  } catch (error) {
+    if (!state.wsOpen) setLive("down", "Reconnecting");
+    handleSyncError(error);
+  }
+  schedulePoll(state.wsOpen ? 8000 : 4000);
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) schedulePoll(0);
+});
+
+function refreshSoon() {
+  refreshState().catch(handleSyncError);
 }
 
 /* ---------------- WebSocket ---------------- */
@@ -646,6 +715,7 @@ function connectWebSocket() {
   const ws = new WebSocket(`${proto}://${location.host}/ws/soc`);
   ws.onopen = () => {
     reconnectDelay = 1000;
+    state.wsOpen = true;
     setLive("live", "Live");
   };
   ws.onmessage = (msg) => {
@@ -655,19 +725,13 @@ function connectWebSocket() {
     } catch {
       return;
     }
-    if (data.event) {
-      animatePacket(data.event);
-      if (state.scenario && data.event.session_id === state.scenario.sessionId) {
-        state.scenario.done += 1;
-        els.scenarioBar.style.width = `${Math.min(100, (state.scenario.done / state.scenario.total) * 100)}%`;
-      }
-    }
     if (data.state) renderDashboard(data.state);
   };
   ws.onclose = () => {
-    setLive("down", "Reconnecting");
+    // Polling carries on meanwhile, so the dashboard stays live without the socket.
+    state.wsOpen = false;
     setTimeout(connectWebSocket, reconnectDelay);
-    reconnectDelay = Math.min(reconnectDelay * 2, 10000);
+    reconnectDelay = Math.min(reconnectDelay * 2, 30000);
   };
 }
 
@@ -765,6 +829,7 @@ els.terminalForm.addEventListener("submit", async (event) => {
     if (data.terminal?.canary_trigger) {
       termInstant(`[canary] ${data.terminal.canary_trigger.message}`, "term-alert");
     }
+    refreshSoon();
   } catch (error) {
     termInstant(error.message, "term-alert");
   }
@@ -826,6 +891,7 @@ async function sendDecoyAdmin(queryMode, button) {
     try {
       const data = await postJson(`/api/sessions/${encodeURIComponent(state.activeSessionId)}/decoy-admin`, payload);
       renderAdminResult(data.admin_result);
+      refreshSoon();
       if (!data.admin_result.authenticated) restartAnimation(els.decoyAdminForm, "shake");
     } catch (error) {
       els.decoyAdminOutput.replaceChildren(h("p", "term-alert", error.message));
@@ -848,7 +914,11 @@ document.querySelectorAll("[data-scenario]").forEach((btn) => {
     document.querySelectorAll("[data-scenario]").forEach((b) => { b.disabled = b !== btn; });
     btn.classList.add("is-running");
     els.scenarioBar.style.opacity = "1";
-    els.scenarioBar.style.width = "4%";
+    els.scenarioBar.style.transition = "none";
+    els.scenarioBar.style.width = "0";
+    void els.scenarioBar.offsetWidth;
+    els.scenarioBar.style.transition = `width ${state.scenario.total * 0.3}s linear, opacity 0.6s`;
+    els.scenarioBar.style.width = "90%";
     termInstant(`# scenario: ${SCENARIO_NAMES[scenarioId] || scenarioId}`, "term-muted");
     try {
       const data = await postJson(`/api/sessions/${encodeURIComponent(state.activeSessionId)}/scenario`, { scenario_id: scenarioId });
@@ -867,6 +937,8 @@ document.querySelectorAll("[data-scenario]").forEach((btn) => {
       termInstant(error.message, "term-alert");
       toast("Scenario failed", error.message, "error");
     } finally {
+      refreshSoon();
+      els.scenarioBar.style.transition = "";
       els.scenarioBar.style.width = "100%";
       setTimeout(() => {
         els.scenarioBar.style.opacity = "0";
@@ -920,6 +992,7 @@ async function fireCanaryBeacon(canaryId, button) {
   await withBusy(button, async () => {
     try {
       await requestJson(`/api/canary/beacon/${encodeURIComponent(canaryId)}?session_id=${encodeURIComponent(state.activeSessionId)}`);
+      refreshSoon();
     } catch (error) {
       toast("Beacon not recorded", error.message, "error");
     }
@@ -1144,9 +1217,12 @@ buildMapDecor();
 renderAuth();
 requestAnimationFrame(() => moveInk(document.querySelector(".tab.active")));
 document.fonts?.ready.then(() => moveInk(document.querySelector(".tab.active")));
-refreshState().catch((error) => {
-  setLive("down", "Offline");
-  document.body.classList.remove("booting");
-  toast("Can't load the dashboard", error.message, "error", 8000);
-});
+refreshState({ full: true })
+  .then(() => setLive("live", "Live"))
+  .catch((error) => {
+    setLive("down", "Offline");
+    document.body.classList.remove("booting");
+    toast("Can't load the dashboard", error.message, "error", 8000);
+  })
+  .finally(() => schedulePoll(4000));
 connectWebSocket();
